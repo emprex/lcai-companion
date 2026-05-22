@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ethers } from "ethers";
-import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock, Newspaper, ExternalLink, Activity, Search, Droplets } from "lucide-react";
+import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock, Newspaper, ExternalLink, Activity, Search, Droplets, ArrowRightLeft, Bell } from "lucide-react";
 import { motion } from "framer-motion";
 
 const LCAI_CONTRACT = "0x9ca8530ca349c966fe9ef903df17a75b8a778927";
@@ -15,6 +15,9 @@ const DEFAULT_WHALE_WATCHLIST = [
     type: "Liquidity pool",
   },
 ];
+const TRANSFER_EVENT_ABI = ["event Transfer(address indexed from, address indexed to, uint256 value)"];
+const DEFAULT_TRANSFER_BLOCK_RANGE = 2000;
+const DEFAULT_WHALE_TRANSFER_THRESHOLD = 1_000_000;
 
 function shortenAddress(address = "") {
   if (!address) return "—";
@@ -78,6 +81,11 @@ export default function LcaiCompanionPhase1() {
   const [whaleStatus, setWhaleStatus] = useState("Whale tracker not loaded yet.");
   const [whaleLoading, setWhaleLoading] = useState(false);
   const [customWhaleAddress, setCustomWhaleAddress] = useState("");
+  const [largeTransfers, setLargeTransfers] = useState([]);
+  const [transferStatus, setTransferStatus] = useState("Large transfer scanner not loaded yet.");
+  const [transferLoading, setTransferLoading] = useState(false);
+  const [transferThreshold, setTransferThreshold] = useState(DEFAULT_WHALE_TRANSFER_THRESHOLD);
+  const [transferBlockRange, setTransferBlockRange] = useState(DEFAULT_TRANSFER_BLOCK_RANGE);
   const [manualGbp, setManualGbp] = useState("50");
   const [purchaseHistory, setPurchaseHistory] = useState([]);
 
@@ -266,6 +274,61 @@ export default function LcaiCompanionPhase1() {
   function removeWhaleAddress(address) {
     setWhaleItems((prev) => prev.filter((item) => item.address.toLowerCase() !== address.toLowerCase()));
     setWhaleStatus("Address removed from local whale watchlist.");
+  }
+
+  async function scanLargeTransfers() {
+    if (!window.ethereum) {
+      setTransferStatus("MetaMask is needed to scan recent on-chain transfers.");
+      return;
+    }
+
+    try {
+      setTransferLoading(true);
+      setTransferStatus("Scanning recent LCAI transfers from Ethereum logs...");
+
+      const provider = new ethers.BrowserProvider(window.ethereum);
+      const network = await provider.getNetwork();
+
+      if (Number(network.chainId) !== 1) {
+        setTransferStatus("Switch MetaMask to Ethereum Mainnet to scan real LCAI transfers.");
+        setTransferLoading(false);
+        return;
+      }
+
+      const latestBlock = await provider.getBlockNumber();
+      const safeRange = Math.max(100, Math.min(Number(transferBlockRange) || DEFAULT_TRANSFER_BLOCK_RANGE, 5000));
+      const fromBlock = Math.max(0, latestBlock - safeRange);
+
+      const contract = new ethers.Contract(LCAI_CONTRACT, TRANSFER_EVENT_ABI, provider);
+      const decimalsContract = new ethers.Contract(LCAI_CONTRACT, ERC20_ABI, provider);
+      const decimals = await decimalsContract.decimals();
+      const filter = contract.filters.Transfer();
+      const events = await contract.queryFilter(filter, fromBlock, latestBlock);
+
+      const threshold = Math.max(0, Number(transferThreshold) || DEFAULT_WHALE_TRANSFER_THRESHOLD);
+      const parsed = events
+        .map((event) => {
+          const amount = Number(ethers.formatUnits(event.args.value, decimals));
+          return {
+            hash: event.transactionHash,
+            blockNumber: event.blockNumber,
+            from: event.args.from,
+            to: event.args.to,
+            amount,
+            valueUsd: amount * lcaiPriceUsd,
+          };
+        })
+        .filter((event) => event.amount >= threshold)
+        .sort((a, b) => b.blockNumber - a.blockNumber)
+        .slice(0, 20);
+
+      setLargeTransfers(parsed);
+      setTransferStatus(`Scanned ${safeRange} blocks. Found ${parsed.length} transfers above ${formatNumber(threshold, 0)} LCAI.`);
+    } catch (error) {
+      setTransferStatus(`${error?.message || "Transfer scan failed"}. Try a smaller block range like 500.`);
+    } finally {
+      setTransferLoading(false);
+    }
   }
 
   async function connectWallet() {
@@ -630,6 +693,89 @@ export default function LcaiCompanionPhase1() {
           </div>
         </div>
 
+        <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
+          <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+            <div>
+              <div className="flex items-center gap-2 text-slate-400">
+                <ArrowRightLeft size={20} />
+                <span className="text-sm uppercase tracking-[0.2em]">Phase 4B</span>
+              </div>
+              <h2 className="text-2xl font-bold mt-2">Large transfer scanner</h2>
+              <p className="text-slate-300 mt-2">{transferStatus}</p>
+            </div>
+            <button
+              onClick={scanLargeTransfers}
+              disabled={transferLoading}
+              className="rounded-2xl bg-white text-slate-950 px-5 py-3 font-semibold hover:bg-slate-200 disabled:opacity-60 flex items-center gap-2 justify-center"
+            >
+              <Bell size={18} /> {transferLoading ? "Scanning..." : "Scan large transfers"}
+            </button>
+          </div>
+
+          <div className="mt-5 grid gap-4 lg:grid-cols-3">
+            <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4">
+              <label className="block text-sm text-slate-300">Minimum transfer size</label>
+              <input
+                type="number"
+                value={transferThreshold}
+                onChange={(e) => setTransferThreshold(e.target.value)}
+                className="mt-2 w-full rounded-2xl bg-slate-900 border border-slate-700 px-4 py-3 outline-none focus:border-white text-sm"
+              />
+
+              <label className="block text-sm text-slate-300 mt-4">Block range</label>
+              <input
+                type="number"
+                value={transferBlockRange}
+                onChange={(e) => setTransferBlockRange(e.target.value)}
+                className="mt-2 w-full rounded-2xl bg-slate-900 border border-slate-700 px-4 py-3 outline-none focus:border-white text-sm"
+              />
+
+              <p className="mt-3 text-xs text-slate-500">
+                Use 500–2,000 blocks for normal checks. Max is capped at 5,000 to protect performance.
+              </p>
+            </div>
+
+            <div className="lg:col-span-2 overflow-hidden rounded-2xl border border-slate-800">
+              <table className="w-full text-sm">
+                <thead className="bg-slate-950 text-slate-400">
+                  <tr>
+                    <th className="text-left p-3">Transfer</th>
+                    <th className="text-right p-3">LCAI</th>
+                    <th className="text-right p-3">Value</th>
+                    <th className="text-right p-3">Block</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {largeTransfers.length === 0 ? (
+                    <tr>
+                      <td className="p-4 text-slate-400" colSpan="4">No large transfers loaded yet.</td>
+                    </tr>
+                  ) : (
+                    largeTransfers.map((tx) => (
+                      <tr key={`${tx.hash}-${tx.from}-${tx.to}-${tx.amount}`} className="border-t border-slate-800">
+                        <td className="p-3">
+                          <div className="text-slate-300">{shortenAddress(tx.from)} → {shortenAddress(tx.to)}</div>
+                          <a
+                            href={`https://etherscan.io/tx/${tx.hash}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-xs text-slate-500 hover:text-slate-300"
+                          >
+                            View transaction
+                          </a>
+                        </td>
+                        <td className="p-3 text-right">{formatNumber(tx.amount, 2)}</td>
+                        <td className="p-3 text-right">${formatNumber(tx.valueUsd, 2)}</td>
+                        <td className="p-3 text-right text-slate-400">{tx.blockNumber}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
             <h2 className="text-2xl font-bold">Add DCA buy</h2>
@@ -714,7 +860,7 @@ export default function LcaiCompanionPhase1() {
         </div>
 
         <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
-          <h2 className="text-2xl font-bold">Phase 4 checklist</h2>
+          <h2 className="text-2xl font-bold">Phase 4B checklist</h2>
 
           <div className="mt-4 grid gap-3 md:grid-cols-2">
             <Check text="Connect MetaMask and read real LCAI balance" />
@@ -735,6 +881,10 @@ export default function LcaiCompanionPhase1() {
             <Check text="Add custom whale wallets to a local watchlist" />
             <Check text="Read whale balances directly from Ethereum through MetaMask" />
             <Check text="Link watched wallets to Etherscan for manual investigation" />
+            <Check text="Scan recent LCAI Transfer events directly from Ethereum logs" />
+            <Check text="Filter only large transfers above your chosen whale threshold" />
+            <Check text="Open large transactions directly on Etherscan" />
+            <Check text="Avoid paid API keys by using MetaMask read-only provider" />
           </div>
         </div>
       </div>
