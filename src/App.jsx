@@ -1,12 +1,32 @@
 import { useEffect, useMemo, useState } from "react";
 import { ethers } from "ethers";
-import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock } from "lucide-react";
+import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock, Newspaper, ExternalLink } from "lucide-react";
 import { motion } from "framer-motion";
 
 const LCAI_CONTRACT = "0x9ca8530ca349c966fe9ef903df17a75b8a778927";
 const TARGET_TOKENS = 1_000_000;
 const WEEKLY_DCA_GBP = 50;
 const COINGECKO_PRICE_URL = `https://api.coingecko.com/api/v3/simple/token_price/ethereum?contract_addresses=${LCAI_CONTRACT}&vs_currencies=usd,gbp&include_24hr_change=true&include_24hr_vol=true&include_last_updated_at=true`;
+const FORUM_ANNOUNCEMENTS_URL = "/forum-api/c/announcements/5.json";
+
+function classifyNews(title = "") {
+  const text = title.toLowerCase();
+  if (/(kraken|mexc|bitmart|tapbit|exchange|listing|cex)/.test(text)) return "Listing watch";
+  if (/(mainnet|bridge|rpc|explorer|worker|validator|toolkit)/.test(text)) return "Build update";
+  if (/(dao|governance|proposal|vote|treasury|liquidity)/.test(text)) return "Governance";
+  if (/(audit|security|bug|fix|risk)/.test(text)) return "Security";
+  return "General";
+}
+
+function formatDate(value) {
+  if (!value) return "—";
+  return new Date(value).toLocaleString("en-GB", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
 
 const ERC20_ABI = [
   "function balanceOf(address owner) view returns (uint256)",
@@ -38,6 +58,10 @@ export default function LcaiCompanionPhase1() {
   const [lastPriceUpdate, setLastPriceUpdate] = useState(null);
   const [priceChange24h, setPriceChange24h] = useState(null);
   const [volume24hUsd, setVolume24hUsd] = useState(null);
+  const [newsItems, setNewsItems] = useState([]);
+  const [newsStatus, setNewsStatus] = useState("Official news not loaded yet.");
+  const [newsLoading, setNewsLoading] = useState(false);
+  const [newsLastUpdate, setNewsLastUpdate] = useState(null);
   const [manualGbp, setManualGbp] = useState("50");
   const [purchaseHistory, setPurchaseHistory] = useState([]);
 
@@ -59,6 +83,12 @@ export default function LcaiCompanionPhase1() {
   useEffect(() => {
     fetchLivePrice();
     const timer = setInterval(fetchLivePrice, 120000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    fetchOfficialNews();
+    const timer = setInterval(fetchOfficialNews, 600000);
     return () => clearInterval(timer);
   }, []);
 
@@ -94,6 +124,49 @@ export default function LcaiCompanionPhase1() {
       setPriceStatus(`${error?.message || "Live price failed"}. Manual price remains available.`);
     } finally {
       setPriceLoading(false);
+    }
+  }
+
+  async function fetchOfficialNews() {
+    try {
+      setNewsLoading(true);
+      setNewsStatus("Loading official Lightchain AI forum updates...");
+
+      const response = await fetch(FORUM_ANNOUNCEMENTS_URL, {
+        headers: { accept: "application/json" },
+      });
+
+      if (!response.ok) {
+        throw new Error(`Forum returned ${response.status}`);
+      }
+
+      const data = await response.json();
+      const topics = data?.topic_list?.topics || [];
+
+      if (!topics.length) {
+        throw new Error("No announcement topics found.");
+      }
+
+      const parsed = topics.slice(0, 8).map((topic) => ({
+        id: topic.id,
+        title: topic.title,
+        slug: topic.slug,
+        createdAt: topic.created_at,
+        bumpedAt: topic.bumped_at,
+        posts: topic.posts_count,
+        views: topic.views,
+        likes: topic.like_count,
+        category: classifyNews(topic.title),
+        url: `https://forum.lightchain.ai/t/${topic.slug}/${topic.id}`,
+      }));
+
+      setNewsItems(parsed);
+      setNewsLastUpdate(new Date());
+      setNewsStatus("Official forum announcements loaded. Auto-refresh every 10 minutes.");
+    } catch (error) {
+      setNewsStatus(`${error?.message || "News load failed"}. Check the forum manually if needed.`);
+    } finally {
+      setNewsLoading(false);
     }
   }
 
@@ -334,6 +407,39 @@ export default function LcaiCompanionPhase1() {
           </div>
         </div>
 
+        <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
+          <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+            <div>
+              <div className="flex items-center gap-2 text-slate-400">
+                <Newspaper size={20} />
+                <span className="text-sm uppercase tracking-[0.2em]">Phase 3</span>
+              </div>
+              <h2 className="text-2xl font-bold mt-2">Official LCAI news scanner</h2>
+              <p className="text-slate-300 mt-2">{newsStatus}</p>
+              {newsLastUpdate && (
+                <p className="text-sm text-slate-500 mt-1">Last news refresh: {newsLastUpdate.toLocaleString()}</p>
+              )}
+            </div>
+            <button
+              onClick={fetchOfficialNews}
+              disabled={newsLoading}
+              className="rounded-2xl bg-white text-slate-950 px-5 py-3 font-semibold hover:bg-slate-200 disabled:opacity-60 flex items-center gap-2 justify-center"
+            >
+              <RefreshCw size={18} /> {newsLoading ? "Checking..." : "Refresh news"}
+            </button>
+          </div>
+
+          <div className="mt-5 grid gap-4 md:grid-cols-2">
+            {newsItems.length === 0 ? (
+              <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4 text-slate-400">
+                No official news loaded yet.
+              </div>
+            ) : (
+              newsItems.map((item) => <NewsCard key={item.id} item={item} />)
+            )}
+          </div>
+        </div>
+
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
             <h2 className="text-2xl font-bold">Add DCA buy</h2>
@@ -418,7 +524,7 @@ export default function LcaiCompanionPhase1() {
         </div>
 
         <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
-          <h2 className="text-2xl font-bold">Phase 2 checklist</h2>
+          <h2 className="text-2xl font-bold">Phase 3 checklist</h2>
 
           <div className="mt-4 grid gap-3 md:grid-cols-2">
             <Check text="Connect MetaMask and read real LCAI balance" />
@@ -431,10 +537,37 @@ export default function LcaiCompanionPhase1() {
             <Check text="Show 24h change, 24h volume, and last update time" />
             <Check text="Auto-refresh price every 2 minutes" />
             <Check text="Keep manual price fallback if live API fails" />
+            <Check text="Load official Lightchain forum announcements" />
+            <Check text="Classify updates: listing, build, governance, security, general" />
+            <Check text="Link each update back to the official forum" />
+            <Check text="Auto-refresh official news every 10 minutes" />
           </div>
         </div>
       </div>
     </div>
+  );
+}
+
+function NewsCard({ item }) {
+  return (
+    <a
+      href={item.url}
+      target="_blank"
+      rel="noreferrer"
+      className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4 hover:bg-slate-900 transition block"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <span className="rounded-full bg-white/10 px-3 py-1 text-xs text-slate-200">{item.category}</span>
+        <ExternalLink size={16} className="text-slate-500 shrink-0" />
+      </div>
+      <h3 className="font-semibold mt-3 leading-snug">{item.title}</h3>
+      <div className="mt-3 text-sm text-slate-500 grid grid-cols-2 gap-2">
+        <span>Created: {formatDate(item.createdAt)}</span>
+        <span>Updated: {formatDate(item.bumpedAt)}</span>
+        <span>Posts: {item.posts || 0}</span>
+        <span>Views: {item.views || 0}</span>
+      </div>
+    </a>
   );
 }
 
