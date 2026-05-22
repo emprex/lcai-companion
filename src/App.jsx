@@ -1,0 +1,397 @@
+import { useEffect, useMemo, useState } from "react";
+import { ethers } from "ethers";
+import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw } from "lucide-react";
+import { motion } from "framer-motion";
+
+const LCAI_CONTRACT = "0x9ca8530ca349c966fe9ef903df17a75b8a778927";
+const TARGET_TOKENS = 1_000_000;
+const WEEKLY_DCA_GBP = 50;
+
+const ERC20_ABI = [
+  "function balanceOf(address owner) view returns (uint256)",
+  "function decimals() view returns (uint8)",
+  "function symbol() view returns (string)",
+];
+
+function formatNumber(value, decimals = 2) {
+  if (!Number.isFinite(value)) return "—";
+  return new Intl.NumberFormat("en-GB", {
+    maximumFractionDigits: decimals,
+    minimumFractionDigits: decimals,
+  }).format(value);
+}
+
+export default function LcaiCompanionPhase1() {
+  const [walletAddress, setWalletAddress] = useState("");
+  const [chainId, setChainId] = useState(null);
+  const [balance, setBalance] = useState(0);
+  const [status, setStatus] = useState("Connect MetaMask to read your LCAI balance.");
+  const [loading, setLoading] = useState(false);
+
+  const [lcaiPriceUsd, setLcaiPriceUsd] = useState(0.00405);
+  const [gbpUsd, setGbpUsd] = useState(1.27);
+  const [manualTokens, setManualTokens] = useState("");
+  const [manualGbp, setManualGbp] = useState("50");
+  const [purchaseHistory, setPurchaseHistory] = useState([]);
+
+  useEffect(() => {
+    const saved = localStorage.getItem("lcai_purchase_history_v1");
+    if (saved) {
+      try {
+        setPurchaseHistory(JSON.parse(saved));
+      } catch {
+        setPurchaseHistory([]);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem("lcai_purchase_history_v1", JSON.stringify(purchaseHistory));
+  }, [purchaseHistory]);
+
+  async function connectWallet() {
+    if (!window.ethereum) {
+      setStatus("MetaMask not detected. Install MetaMask or open this app inside the MetaMask browser.");
+      return;
+    }
+
+    try {
+      setLoading(true);
+      const provider = new ethers.BrowserProvider(window.ethereum);
+      await provider.send("eth_requestAccounts", []);
+      const signer = await provider.getSigner();
+      const address = await signer.getAddress();
+      const network = await provider.getNetwork();
+
+      setWalletAddress(address);
+      setChainId(Number(network.chainId));
+      await refreshBalance(address, provider);
+      setStatus("Wallet connected. Balance loaded from Ethereum.");
+    } catch (error) {
+      setStatus(error?.message || "Wallet connection failed.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function refreshBalance(address = walletAddress, existingProvider = null) {
+    if (!address) return;
+
+    try {
+      setLoading(true);
+      const provider = existingProvider || new ethers.BrowserProvider(window.ethereum);
+      const contract = new ethers.Contract(LCAI_CONTRACT, ERC20_ABI, provider);
+      const decimals = await contract.decimals();
+      const raw = await contract.balanceOf(address);
+      const parsed = Number(ethers.formatUnits(raw, decimals));
+      setBalance(parsed);
+      setStatus("LCAI balance refreshed.");
+    } catch (error) {
+      setStatus(error?.message || "Could not read token balance.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function addPurchase() {
+    const tokens = Number(manualTokens);
+    const gbp = Number(manualGbp);
+
+    if (!tokens || !gbp || tokens <= 0 || gbp <= 0) {
+      setStatus("Enter a valid token amount and GBP amount first.");
+      return;
+    }
+
+    setPurchaseHistory((prev) => [
+      {
+        id: crypto.randomUUID(),
+        date: new Date().toISOString().slice(0, 10),
+        tokens,
+        gbp,
+      },
+      ...prev,
+    ]);
+
+    setManualTokens("");
+    setManualGbp("50");
+    setStatus("Purchase added to your local DCA journal.");
+  }
+
+  function clearHistory() {
+    setPurchaseHistory([]);
+    setStatus("DCA journal cleared from this browser.");
+  }
+
+  const stats = useMemo(() => {
+    const valueUsd = balance * lcaiPriceUsd;
+    const valueGbp = gbpUsd ? valueUsd / gbpUsd : 0;
+    const progress = Math.min((balance / TARGET_TOKENS) * 100, 100);
+    const remaining = Math.max(TARGET_TOKENS - balance, 0);
+    const weeklyTokens = lcaiPriceUsd > 0 ? (WEEKLY_DCA_GBP * gbpUsd) / lcaiPriceUsd : 0;
+    const weeksToTarget = weeklyTokens > 0 ? remaining / weeklyTokens : 0;
+
+    const totalInvested = purchaseHistory.reduce((sum, p) => sum + Number(p.gbp || 0), 0);
+    const totalLoggedTokens = purchaseHistory.reduce((sum, p) => sum + Number(p.tokens || 0), 0);
+    const avgBuyPriceGbp = totalLoggedTokens > 0 ? totalInvested / totalLoggedTokens : 0;
+
+    return {
+      valueUsd,
+      valueGbp,
+      progress,
+      remaining,
+      weeklyTokens,
+      weeksToTarget,
+      totalInvested,
+      totalLoggedTokens,
+      avgBuyPriceGbp,
+    };
+  }, [balance, lcaiPriceUsd, gbpUsd, purchaseHistory]);
+
+  const isEthereum = chainId === 1;
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-8">
+      <div className="mx-auto max-w-6xl space-y-6">
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-2xl"
+        >
+          <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+            <div>
+              <p className="text-sm uppercase tracking-[0.25em] text-slate-400">Phase 1</p>
+              <h1 className="text-3xl md:text-5xl font-bold mt-2">LCAI Companion</h1>
+              <p className="text-slate-300 mt-3 max-w-2xl">
+                Track your LCAI wallet, your £50 weekly DCA plan, and progress toward the 1,000,000 token target.
+              </p>
+            </div>
+
+            <button
+              onClick={connectWallet}
+              disabled={loading}
+              className="rounded-2xl bg-white text-slate-950 px-5 py-3 font-semibold hover:bg-slate-200 disabled:opacity-60 flex items-center gap-2 justify-center"
+            >
+              <Wallet size={18} /> {walletAddress ? "Wallet connected" : "Connect MetaMask"}
+            </button>
+          </div>
+
+          <div className="mt-5 rounded-2xl bg-slate-950/80 border border-slate-800 p-4 text-sm text-slate-300">
+            <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+              <span>{status}</span>
+
+              {walletAddress && (
+                <button
+                  onClick={() => refreshBalance()}
+                  disabled={loading}
+                  className="rounded-xl border border-slate-700 px-3 py-2 hover:bg-slate-800 flex items-center gap-2 w-fit"
+                >
+                  <RefreshCw size={15} /> Refresh balance
+                </button>
+              )}
+            </div>
+
+            {walletAddress && (
+              <div className="mt-3 text-xs text-slate-500 break-all">
+                Wallet: {walletAddress} · Chain ID: {chainId || "—"}
+              </div>
+            )}
+
+            {walletAddress && !isEthereum && (
+              <div className="mt-3 flex gap-2 rounded-xl bg-amber-500/10 border border-amber-400/30 p-3 text-amber-200">
+                <AlertTriangle size={18} />
+                <span>You are not on Ethereum Mainnet. Switch to Ethereum to read the real ERC-20 LCAI balance.</span>
+              </div>
+            )}
+          </div>
+        </motion.div>
+
+        <div className="grid gap-4 md:grid-cols-4">
+          <MetricCard icon={<Wallet />} label="LCAI balance" value={formatNumber(balance, 2)} sub="Read from MetaMask" />
+          <MetricCard icon={<PoundSterling />} label="Value GBP" value={`£${formatNumber(stats.valueGbp, 2)}`} sub={`$${formatNumber(stats.valueUsd, 2)} USD`} />
+          <MetricCard icon={<Target />} label="Target progress" value={`${formatNumber(stats.progress, 2)}%`} sub={`${formatNumber(stats.remaining, 0)} left`} />
+          <MetricCard icon={<TrendingUp />} label="Weeks to 1M" value={formatNumber(stats.weeksToTarget, 1)} sub={`~${formatNumber(stats.weeklyTokens, 0)} LCAI/week`} />
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-3">
+          <div className="lg:col-span-2 rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
+            <h2 className="text-2xl font-bold">1,000,000 LCAI progress</h2>
+
+            <div className="mt-5 h-5 rounded-full bg-slate-800 overflow-hidden">
+              <div
+                className="h-full bg-white rounded-full transition-all duration-500"
+                style={{ width: `${Math.min(stats.progress, 100)}%` }}
+              />
+            </div>
+
+            <div className="mt-5 grid gap-4 md:grid-cols-3">
+              <MiniStat label="Current tokens" value={formatNumber(balance, 2)} />
+              <MiniStat label="Target" value="1,000,000" />
+              <MiniStat label="Remaining" value={formatNumber(stats.remaining, 2)} />
+            </div>
+
+            <div className="mt-6 rounded-2xl bg-slate-950/80 border border-slate-800 p-4">
+              <h3 className="font-semibold">Discipline rule</h3>
+              <p className="text-slate-300 mt-2">
+                Weekly DCA stays capped at <strong>£50/week</strong>. No panic buying, no doubling, no chasing green candles.
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
+            <h2 className="text-2xl font-bold">Assumptions</h2>
+
+            <label className="block mt-5 text-sm text-slate-300">LCAI price in USD</label>
+            <input
+              type="number"
+              step="0.000001"
+              value={lcaiPriceUsd}
+              onChange={(e) => setLcaiPriceUsd(Number(e.target.value))}
+              className="mt-2 w-full rounded-2xl bg-slate-950 border border-slate-700 px-4 py-3 outline-none focus:border-white"
+            />
+
+            <label className="block mt-4 text-sm text-slate-300">GBP/USD rate</label>
+            <input
+              type="number"
+              step="0.01"
+              value={gbpUsd}
+              onChange={(e) => setGbpUsd(Number(e.target.value))}
+              className="mt-2 w-full rounded-2xl bg-slate-950 border border-slate-700 px-4 py-3 outline-none focus:border-white"
+            />
+
+            <p className="mt-4 text-sm text-slate-400">
+              Phase 1 uses manual price assumptions. In Phase 2, we connect live price/news APIs.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-3">
+          <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
+            <h2 className="text-2xl font-bold">Add DCA buy</h2>
+
+            <label className="block mt-5 text-sm text-slate-300">Tokens bought</label>
+            <input
+              type="number"
+              value={manualTokens}
+              onChange={(e) => setManualTokens(e.target.value)}
+              placeholder="Example: 14500"
+              className="mt-2 w-full rounded-2xl bg-slate-950 border border-slate-700 px-4 py-3 outline-none focus:border-white"
+            />
+
+            <label className="block mt-4 text-sm text-slate-300">GBP spent</label>
+            <input
+              type="number"
+              value={manualGbp}
+              onChange={(e) => setManualGbp(e.target.value)}
+              className="mt-2 w-full rounded-2xl bg-slate-950 border border-slate-700 px-4 py-3 outline-none focus:border-white"
+            />
+
+            <button
+              onClick={addPurchase}
+              className="mt-5 w-full rounded-2xl bg-white text-slate-950 px-5 py-3 font-semibold hover:bg-slate-200 flex items-center justify-center gap-2"
+            >
+              <Plus size={18} /> Add purchase
+            </button>
+          </div>
+
+          <div className="lg:col-span-2 rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
+            <div className="flex items-center justify-between gap-4">
+              <h2 className="text-2xl font-bold">DCA journal</h2>
+
+              {purchaseHistory.length > 0 && (
+                <button
+                  onClick={clearHistory}
+                  className="rounded-xl border border-slate-700 px-3 py-2 text-sm hover:bg-slate-800 flex items-center gap-2"
+                >
+                  <Trash2 size={15} /> Clear
+                </button>
+              )}
+            </div>
+
+            <div className="mt-5 grid gap-4 md:grid-cols-3">
+              <MiniStat label="Logged buys" value={purchaseHistory.length} />
+              <MiniStat label="Total invested" value={`£${formatNumber(stats.totalInvested, 2)}`} />
+              <MiniStat label="Avg buy price" value={stats.avgBuyPriceGbp ? `£${stats.avgBuyPriceGbp.toFixed(6)}` : "—"} />
+            </div>
+
+            <div className="mt-5 overflow-hidden rounded-2xl border border-slate-800">
+              <table className="w-full text-sm">
+                <thead className="bg-slate-950 text-slate-400">
+                  <tr>
+                    <th className="text-left p-3">Date</th>
+                    <th className="text-right p-3">Tokens</th>
+                    <th className="text-right p-3">GBP</th>
+                    <th className="text-right p-3">Price/token</th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {purchaseHistory.length === 0 ? (
+                    <tr>
+                      <td className="p-4 text-slate-400" colSpan="4">
+                        No purchases logged yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    purchaseHistory.map((p) => (
+                      <tr key={p.id} className="border-t border-slate-800">
+                        <td className="p-3">{p.date}</td>
+                        <td className="p-3 text-right">{formatNumber(Number(p.tokens), 2)}</td>
+                        <td className="p-3 text-right">£{formatNumber(Number(p.gbp), 2)}</td>
+                        <td className="p-3 text-right">£{(Number(p.gbp) / Number(p.tokens)).toFixed(6)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
+          <h2 className="text-2xl font-bold">Phase 1 checklist</h2>
+
+          <div className="mt-4 grid gap-3 md:grid-cols-2">
+            <Check text="Connect MetaMask and read real LCAI balance" />
+            <Check text="Show estimated USD/GBP wallet value" />
+            <Check text="Track progress toward 1,000,000 LCAI" />
+            <Check text="Log weekly £50 DCA buys in local storage" />
+            <Check text="Calculate average buy price from logged purchases" />
+            <Check text="Keep discipline rule visible inside the app" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MetricCard({ icon, label, value, sub }) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      className="rounded-3xl bg-slate-900/80 border border-slate-800 p-5 shadow-xl"
+    >
+      <div className="text-slate-400">{icon}</div>
+      <div className="mt-4 text-sm text-slate-400">{label}</div>
+      <div className="mt-1 text-2xl font-bold">{value}</div>
+      <div className="mt-2 text-sm text-slate-500">{sub}</div>
+    </motion.div>
+  );
+}
+
+function MiniStat({ label, value }) {
+  return (
+    <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4">
+      <div className="text-sm text-slate-400">{label}</div>
+      <div className="mt-1 text-xl font-semibold">{value}</div>
+    </div>
+  );
+}
+
+function Check({ text }) {
+  return (
+    <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4 text-slate-300">
+      ✓ {text}
+    </div>
+  );
+}
