@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { ethers } from "ethers";
-import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw } from "lucide-react";
+import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock } from "lucide-react";
 import { motion } from "framer-motion";
 
 const LCAI_CONTRACT = "0x9ca8530ca349c966fe9ef903df17a75b8a778927";
 const TARGET_TOKENS = 1_000_000;
 const WEEKLY_DCA_GBP = 50;
+const COINGECKO_PRICE_URL = `https://api.coingecko.com/api/v3/simple/token_price/ethereum?contract_addresses=${LCAI_CONTRACT}&vs_currencies=usd,gbp&include_24hr_change=true&include_24hr_vol=true&include_last_updated_at=true`;
 
 const ERC20_ABI = [
   "function balanceOf(address owner) view returns (uint256)",
@@ -31,6 +32,12 @@ export default function LcaiCompanionPhase1() {
   const [lcaiPriceUsd, setLcaiPriceUsd] = useState(0.00405);
   const [gbpUsd, setGbpUsd] = useState(1.27);
   const [manualTokens, setManualTokens] = useState("");
+  const [priceStatus, setPriceStatus] = useState("Live price not loaded yet.");
+  const [priceLoading, setPriceLoading] = useState(false);
+  const [priceIsLive, setPriceIsLive] = useState(false);
+  const [lastPriceUpdate, setLastPriceUpdate] = useState(null);
+  const [priceChange24h, setPriceChange24h] = useState(null);
+  const [volume24hUsd, setVolume24hUsd] = useState(null);
   const [manualGbp, setManualGbp] = useState("50");
   const [purchaseHistory, setPurchaseHistory] = useState([]);
 
@@ -48,6 +55,47 @@ export default function LcaiCompanionPhase1() {
   useEffect(() => {
     localStorage.setItem("lcai_purchase_history_v1", JSON.stringify(purchaseHistory));
   }, [purchaseHistory]);
+
+  useEffect(() => {
+    fetchLivePrice();
+    const timer = setInterval(fetchLivePrice, 120000);
+    return () => clearInterval(timer);
+  }, []);
+
+  async function fetchLivePrice() {
+    try {
+      setPriceLoading(true);
+      setPriceStatus("Loading live LCAI price from CoinGecko...");
+
+      const response = await fetch(COINGECKO_PRICE_URL, {
+        headers: { accept: "application/json" },
+      });
+
+      if (!response.ok) {
+        throw new Error(`CoinGecko returned ${response.status}`);
+      }
+
+      const data = await response.json();
+      const tokenData = data[LCAI_CONTRACT.toLowerCase()];
+
+      if (!tokenData?.usd || !tokenData?.gbp) {
+        throw new Error("LCAI price not found in CoinGecko response.");
+      }
+
+      setLcaiPriceUsd(Number(tokenData.usd));
+      setGbpUsd(Number(tokenData.usd) / Number(tokenData.gbp));
+      setPriceChange24h(typeof tokenData.usd_24h_change === "number" ? tokenData.usd_24h_change : null);
+      setVolume24hUsd(typeof tokenData.usd_24h_vol === "number" ? tokenData.usd_24h_vol : null);
+      setLastPriceUpdate(tokenData.last_updated_at ? new Date(tokenData.last_updated_at * 1000) : new Date());
+      setPriceIsLive(true);
+      setPriceStatus("Live price loaded. Auto-refresh every 2 minutes.");
+    } catch (error) {
+      setPriceIsLive(false);
+      setPriceStatus(`${error?.message || "Live price failed"}. Manual price remains available.`);
+    } finally {
+      setPriceLoading(false);
+    }
+  }
 
   async function connectWallet() {
     if (!window.ethereum) {
@@ -210,6 +258,28 @@ export default function LcaiCompanionPhase1() {
           <MetricCard icon={<PoundSterling />} label="Value GBP" value={`£${formatNumber(stats.valueGbp, 2)}`} sub={`$${formatNumber(stats.valueUsd, 2)} USD`} />
           <MetricCard icon={<Target />} label="Target progress" value={`${formatNumber(stats.progress, 2)}%`} sub={`${formatNumber(stats.remaining, 0)} left`} />
           <MetricCard icon={<TrendingUp />} label="Weeks to 1M" value={formatNumber(stats.weeksToTarget, 1)} sub={`~${formatNumber(stats.weeklyTokens, 0)} LCAI/week`} />
+          <MetricCard icon={priceIsLive ? <Wifi /> : <WifiOff />} label="Live price" value={`$${Number(lcaiPriceUsd).toFixed(6)}`} sub={priceIsLive ? "CoinGecko live" : "Manual fallback"} />
+          <MetricCard icon={<TrendingUp />} label="24h change" value={priceChange24h === null ? "—" : `${priceChange24h.toFixed(2)}%`} sub="USD price change" />
+          <MetricCard icon={<Clock />} label="24h volume" value={volume24hUsd === null ? "—" : `$${formatNumber(volume24hUsd, 0)}`} sub={lastPriceUpdate ? `Updated ${lastPriceUpdate.toLocaleTimeString()}` : "Waiting for data"} />
+        </div>
+
+        <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
+          <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+            <div>
+              <h2 className="text-2xl font-bold">Live market price</h2>
+              <p className="text-slate-300 mt-2">{priceStatus}</p>
+              {lastPriceUpdate && (
+                <p className="text-sm text-slate-500 mt-1">Last update: {lastPriceUpdate.toLocaleString()}</p>
+              )}
+            </div>
+            <button
+              onClick={fetchLivePrice}
+              disabled={priceLoading}
+              className="rounded-2xl bg-white text-slate-950 px-5 py-3 font-semibold hover:bg-slate-200 disabled:opacity-60 flex items-center gap-2 justify-center"
+            >
+              <RefreshCw size={18} /> {priceLoading ? "Refreshing..." : "Refresh live price"}
+            </button>
+          </div>
         </div>
 
         <div className="grid gap-6 lg:grid-cols-3">
@@ -259,7 +329,7 @@ export default function LcaiCompanionPhase1() {
             />
 
             <p className="mt-4 text-sm text-slate-400">
-              Phase 1 uses manual price assumptions. In Phase 2, we connect live price/news APIs.
+              Phase 2 loads live price from CoinGecko. If the API fails or rate-limits, these inputs stay available as manual fallback.
             </p>
           </div>
         </div>
@@ -348,7 +418,7 @@ export default function LcaiCompanionPhase1() {
         </div>
 
         <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
-          <h2 className="text-2xl font-bold">Phase 1 checklist</h2>
+          <h2 className="text-2xl font-bold">Phase 2 checklist</h2>
 
           <div className="mt-4 grid gap-3 md:grid-cols-2">
             <Check text="Connect MetaMask and read real LCAI balance" />
@@ -357,6 +427,10 @@ export default function LcaiCompanionPhase1() {
             <Check text="Log weekly £50 DCA buys in local storage" />
             <Check text="Calculate average buy price from logged purchases" />
             <Check text="Keep discipline rule visible inside the app" />
+            <Check text="Load live LCAI price from CoinGecko by contract address" />
+            <Check text="Show 24h change, 24h volume, and last update time" />
+            <Check text="Auto-refresh price every 2 minutes" />
+            <Check text="Keep manual price fallback if live API fails" />
           </div>
         </div>
       </div>
