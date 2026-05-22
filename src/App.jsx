@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ethers } from "ethers";
-import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock, Newspaper, ExternalLink, Activity, Search, Droplets, ArrowRightLeft, Bell } from "lucide-react";
+import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock, Newspaper, ExternalLink, Activity, Search, Droplets, ArrowRightLeft, Bell, Brain, Gauge, ShieldCheck } from "lucide-react";
 import { motion } from "framer-motion";
 
 const LCAI_CONTRACT = "0x9ca8530ca349c966fe9ef903df17a75b8a778927";
@@ -41,6 +41,108 @@ function formatDate(value) {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function buildHealthReport({ priceChange24h, volume24hUsd, newsItems, largeTransfers, whaleItems }) {
+  let score = 50;
+  const positives = [];
+  const risks = [];
+
+  if (typeof priceChange24h === "number") {
+    if (priceChange24h >= 10) {
+      score += 15;
+      positives.push("Strong 24h price momentum.");
+    } else if (priceChange24h >= 3) {
+      score += 8;
+      positives.push("Positive 24h price momentum.");
+    } else if (priceChange24h <= -10) {
+      score -= 15;
+      risks.push("Heavy 24h price weakness.");
+    } else if (priceChange24h <= -3) {
+      score -= 8;
+      risks.push("Short-term price weakness.");
+    }
+  } else {
+    risks.push("24h price change not loaded yet.");
+  }
+
+  if (typeof volume24hUsd === "number") {
+    if (volume24hUsd >= 500000) {
+      score += 15;
+      positives.push("Volume is strong enough for better confirmation.");
+    } else if (volume24hUsd >= 250000) {
+      score += 8;
+      positives.push("Volume is improving.");
+    } else if (volume24hUsd < 50000) {
+      score -= 15;
+      risks.push("Volume is very low; liquidity risk is high.");
+    } else if (volume24hUsd < 100000) {
+      score -= 8;
+      risks.push("Volume is still low.");
+    }
+  } else {
+    risks.push("24h volume not loaded yet.");
+  }
+
+  const hasListingNews = newsItems.some((item) => item.category === "Listing watch");
+  const hasBuildNews = newsItems.some((item) => item.category === "Build update");
+  const hasGovernanceNews = newsItems.some((item) => item.category === "Governance");
+
+  if (hasListingNews) {
+    score += 12;
+    positives.push("Recent official posts include listing/exchange keywords.");
+  }
+  if (hasBuildNews) {
+    score += 6;
+    positives.push("Recent official posts include build/mainnet/tooling updates.");
+  }
+  if (hasGovernanceNews) {
+    score += 4;
+    positives.push("Governance or treasury activity is visible.");
+  }
+  if (!newsItems.length) {
+    risks.push("Official news feed not loaded yet.");
+  }
+
+  const hugeTransfers = largeTransfers.filter((tx) => tx.amount >= 5000000);
+  const mediumTransfers = largeTransfers.filter((tx) => tx.amount >= 1000000);
+
+  if (hugeTransfers.length) {
+    score -= 10;
+    risks.push(`${hugeTransfers.length} very large transfer(s) above 5M LCAI detected. Investigate on Etherscan.`);
+  } else if (mediumTransfers.length) {
+    score -= 4;
+    risks.push(`${mediumTransfers.length} large transfer(s) above 1M LCAI detected. Monitor direction.`);
+  }
+
+  const pool = whaleItems.find((item) => item.type === "Liquidity pool");
+
+  if (typeof pool?.balance === "number") {
+    if (pool.balance >= 100000000) {
+      score += 8;
+      positives.push("Main liquidity pool still holds a large LCAI balance.");
+    } else if (pool.balance < 50000000) {
+      score -= 10;
+      risks.push("Main liquidity pool balance looks reduced; liquidity risk may be higher.");
+    }
+  } else {
+    risks.push("Liquidity pool balance not refreshed yet.");
+  }
+
+  score = Math.max(0, Math.min(100, Math.round(score)));
+
+  let status = "AMBER";
+  let verdict = "HOLD / normal £50 DCA only";
+
+  if (score >= 75) {
+    status = "GREEN";
+    verdict = "Healthy enough for normal £50 DCA";
+  } else if (score < 55) {
+    status = "RED";
+    verdict = "Pause extra buying; wait for better confirmation";
+  }
+
+  return { score, status, verdict, positives, risks };
 }
 
 const ERC20_ABI = [
@@ -429,6 +531,10 @@ export default function LcaiCompanionPhase1() {
     };
   }, [balance, lcaiPriceUsd, gbpUsd, purchaseHistory]);
 
+  const healthReport = useMemo(() => {
+    return buildHealthReport({ priceChange24h, volume24hUsd, newsItems, largeTransfers, whaleItems });
+  }, [priceChange24h, volume24hUsd, newsItems, largeTransfers, whaleItems]);
+
   const isEthereum = chainId === 1;
 
   return (
@@ -776,6 +882,49 @@ export default function LcaiCompanionPhase1() {
           </div>
         </div>
 
+        <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
+          <div className="flex items-center gap-2 text-slate-400">
+            <Brain size={20} />
+            <span className="text-sm uppercase tracking-[0.2em]">Phase 5</span>
+          </div>
+          <h2 className="text-2xl font-bold mt-2">LCAI daily health score</h2>
+          <p className="text-slate-300 mt-2">
+            Rule-based risk score using live price, volume, official news, whale transfers, and liquidity pool balance.
+          </p>
+
+          <div className="mt-5 grid gap-4 lg:grid-cols-3">
+            <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-5">
+              <div className="flex items-center gap-2 text-slate-400">
+                <Gauge size={18} />
+                <span>Health score</span>
+              </div>
+              <div className="mt-3 text-5xl font-bold">{healthReport.score}</div>
+              <div className="mt-2 text-sm text-slate-400">Status: {healthReport.status}</div>
+              <div className="mt-4 rounded-xl bg-white/10 px-3 py-2 text-sm font-semibold">{healthReport.verdict}</div>
+            </div>
+
+            <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-5">
+              <div className="flex items-center gap-2 text-slate-400">
+                <ShieldCheck size={18} />
+                <span>Positive signals</span>
+              </div>
+              <ul className="mt-3 space-y-2 text-sm text-slate-300">
+                {healthReport.positives.length ? healthReport.positives.slice(0, 5).map((item) => <li key={item}>✓ {item}</li>) : <li>No strong positive signal loaded yet.</li>}
+              </ul>
+            </div>
+
+            <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-5">
+              <div className="flex items-center gap-2 text-slate-400">
+                <AlertTriangle size={18} />
+                <span>Risk signals</span>
+              </div>
+              <ul className="mt-3 space-y-2 text-sm text-slate-300">
+                {healthReport.risks.length ? healthReport.risks.slice(0, 5).map((item) => <li key={item}>⚠ {item}</li>) : <li>No major risk signal detected from loaded data.</li>}
+              </ul>
+            </div>
+          </div>
+        </div>
+
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
             <h2 className="text-2xl font-bold">Add DCA buy</h2>
@@ -860,7 +1009,7 @@ export default function LcaiCompanionPhase1() {
         </div>
 
         <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
-          <h2 className="text-2xl font-bold">Phase 4B checklist</h2>
+          <h2 className="text-2xl font-bold">Phase 5 checklist</h2>
 
           <div className="mt-4 grid gap-3 md:grid-cols-2">
             <Check text="Connect MetaMask and read real LCAI balance" />
@@ -885,6 +1034,10 @@ export default function LcaiCompanionPhase1() {
             <Check text="Filter only large transfers above your chosen whale threshold" />
             <Check text="Open large transactions directly on Etherscan" />
             <Check text="Avoid paid API keys by using MetaMask read-only provider" />
+            <Check text="Calculate a daily LCAI health score from loaded market/news/on-chain data" />
+            <Check text="Show GREEN, AMBER, or RED verdict for disciplined DCA decisions" />
+            <Check text="Separate positive signals from risk signals" />
+            <Check text="Default to caution when data is missing" />
           </div>
         </div>
       </div>
