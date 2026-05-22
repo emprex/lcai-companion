@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ethers } from "ethers";
-import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock, Newspaper, ExternalLink } from "lucide-react";
+import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock, Newspaper, ExternalLink, Activity, Search, Droplets } from "lucide-react";
 import { motion } from "framer-motion";
 
 const LCAI_CONTRACT = "0x9ca8530ca349c966fe9ef903df17a75b8a778927";
@@ -8,6 +8,18 @@ const TARGET_TOKENS = 1_000_000;
 const WEEKLY_DCA_GBP = 50;
 const COINGECKO_PRICE_URL = `https://api.coingecko.com/api/v3/simple/token_price/ethereum?contract_addresses=${LCAI_CONTRACT}&vs_currencies=usd,gbp&include_24hr_change=true&include_24hr_vol=true&include_last_updated_at=true`;
 const FORUM_ANNOUNCEMENTS_URL = "/forum-api/c/announcements/5.json";
+const DEFAULT_WHALE_WATCHLIST = [
+  {
+    label: "Uniswap V3 LCAI/WETH pool",
+    address: "0x0d047a370611437a1b8e6c2a95ea36f69fdda3be",
+    type: "Liquidity pool",
+  },
+];
+
+function shortenAddress(address = "") {
+  if (!address) return "—";
+  return `${address.slice(0, 6)}...${address.slice(-4)}`;
+}
 
 function classifyNews(title = "") {
   const text = title.toLowerCase();
@@ -62,6 +74,10 @@ export default function LcaiCompanionPhase1() {
   const [newsStatus, setNewsStatus] = useState("Official news not loaded yet.");
   const [newsLoading, setNewsLoading] = useState(false);
   const [newsLastUpdate, setNewsLastUpdate] = useState(null);
+  const [whaleItems, setWhaleItems] = useState(DEFAULT_WHALE_WATCHLIST.map((item) => ({ ...item, balance: null, valueUsd: null })));
+  const [whaleStatus, setWhaleStatus] = useState("Whale tracker not loaded yet.");
+  const [whaleLoading, setWhaleLoading] = useState(false);
+  const [customWhaleAddress, setCustomWhaleAddress] = useState("");
   const [manualGbp, setManualGbp] = useState("50");
   const [purchaseHistory, setPurchaseHistory] = useState([]);
 
@@ -168,6 +184,88 @@ export default function LcaiCompanionPhase1() {
     } finally {
       setNewsLoading(false);
     }
+  }
+
+  async function fetchWhaleBalances() {
+    if (!window.ethereum) {
+      setWhaleStatus("MetaMask is needed to read live on-chain whale balances.");
+      return;
+    }
+
+    try {
+      setWhaleLoading(true);
+      setWhaleStatus("Reading LCAI whale balances from Ethereum...");
+
+      const provider = new ethers.BrowserProvider(window.ethereum);
+      const network = await provider.getNetwork();
+
+      if (Number(network.chainId) !== 1) {
+        setWhaleStatus("Switch MetaMask to Ethereum Mainnet to read real LCAI whale balances.");
+        setWhaleLoading(false);
+        return;
+      }
+
+      const contract = new ethers.Contract(LCAI_CONTRACT, ERC20_ABI, provider);
+      const decimals = await contract.decimals();
+
+      const updated = await Promise.all(
+        whaleItems.map(async (item) => {
+          if (!ethers.isAddress(item.address)) {
+            return { ...item, balance: null, valueUsd: null, error: "Invalid address" };
+          }
+
+          const raw = await contract.balanceOf(item.address);
+          const balanceValue = Number(ethers.formatUnits(raw, decimals));
+
+          return {
+            ...item,
+            balance: balanceValue,
+            valueUsd: balanceValue * lcaiPriceUsd,
+            error: null,
+          };
+        })
+      );
+
+      setWhaleItems(updated);
+      setWhaleStatus("Whale balances loaded from Ethereum. Refresh after large moves or news.");
+    } catch (error) {
+      setWhaleStatus(error?.message || "Could not load whale balances.");
+    } finally {
+      setWhaleLoading(false);
+    }
+  }
+
+  function addCustomWhaleAddress() {
+    const address = customWhaleAddress.trim();
+
+    if (!ethers.isAddress(address)) {
+      setWhaleStatus("Enter a valid Ethereum wallet or contract address.");
+      return;
+    }
+
+    const exists = whaleItems.some((item) => item.address.toLowerCase() === address.toLowerCase());
+    if (exists) {
+      setWhaleStatus("This address is already in your whale watchlist.");
+      return;
+    }
+
+    setWhaleItems((prev) => [
+      ...prev,
+      {
+        label: "Custom wallet",
+        address,
+        type: "Manual watch",
+        balance: null,
+        valueUsd: null,
+      },
+    ]);
+    setCustomWhaleAddress("");
+    setWhaleStatus("Address added. Click refresh whale balances.");
+  }
+
+  function removeWhaleAddress(address) {
+    setWhaleItems((prev) => prev.filter((item) => item.address.toLowerCase() !== address.toLowerCase()));
+    setWhaleStatus("Address removed from local whale watchlist.");
   }
 
   async function connectWallet() {
@@ -440,6 +538,98 @@ export default function LcaiCompanionPhase1() {
           </div>
         </div>
 
+        <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
+          <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+            <div>
+              <div className="flex items-center gap-2 text-slate-400">
+                <Activity size={20} />
+                <span className="text-sm uppercase tracking-[0.2em]">Phase 4</span>
+              </div>
+              <h2 className="text-2xl font-bold mt-2">Whale and liquidity tracker</h2>
+              <p className="text-slate-300 mt-2">{whaleStatus}</p>
+            </div>
+            <button
+              onClick={fetchWhaleBalances}
+              disabled={whaleLoading}
+              className="rounded-2xl bg-white text-slate-950 px-5 py-3 font-semibold hover:bg-slate-200 disabled:opacity-60 flex items-center gap-2 justify-center"
+            >
+              <RefreshCw size={18} /> {whaleLoading ? "Reading..." : "Refresh whale balances"}
+            </button>
+          </div>
+
+          <div className="mt-5 grid gap-4 lg:grid-cols-3">
+            <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4 lg:col-span-1">
+              <div className="flex items-center gap-2 text-slate-400">
+                <Search size={17} />
+                <span className="font-semibold text-slate-200">Add address</span>
+              </div>
+              <input
+                type="text"
+                value={customWhaleAddress}
+                onChange={(e) => setCustomWhaleAddress(e.target.value)}
+                placeholder="0x... wallet or contract"
+                className="mt-3 w-full rounded-2xl bg-slate-900 border border-slate-700 px-4 py-3 outline-none focus:border-white text-sm"
+              />
+              <button
+                onClick={addCustomWhaleAddress}
+                className="mt-3 w-full rounded-2xl bg-white text-slate-950 px-4 py-3 font-semibold hover:bg-slate-200"
+              >
+                Add to watchlist
+              </button>
+              <p className="mt-3 text-xs text-slate-500">
+                Phase 4 reads balances only. It never signs transactions or asks for token approval.
+              </p>
+            </div>
+
+            <div className="lg:col-span-2 overflow-hidden rounded-2xl border border-slate-800">
+              <table className="w-full text-sm">
+                <thead className="bg-slate-950 text-slate-400">
+                  <tr>
+                    <th className="text-left p-3">Wallet</th>
+                    <th className="text-left p-3">Type</th>
+                    <th className="text-right p-3">LCAI</th>
+                    <th className="text-right p-3">Value</th>
+                    <th className="text-right p-3">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {whaleItems.map((item) => (
+                    <tr key={item.address} className="border-t border-slate-800">
+                      <td className="p-3">
+                        <div className="font-semibold flex items-center gap-2">
+                          {item.type === "Liquidity pool" && <Droplets size={15} className="text-slate-500" />}
+                          {item.label}
+                        </div>
+                        <a
+                          href={`https://etherscan.io/address/${item.address}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-xs text-slate-500 hover:text-slate-300"
+                        >
+                          {shortenAddress(item.address)}
+                        </a>
+                      </td>
+                      <td className="p-3 text-slate-400">{item.type}</td>
+                      <td className="p-3 text-right">{item.balance === null ? "—" : formatNumber(item.balance, 2)}</td>
+                      <td className="p-3 text-right">{item.valueUsd === null ? "—" : `$${formatNumber(item.valueUsd, 2)}`}</td>
+                      <td className="p-3 text-right">
+                        {item.type !== "Liquidity pool" && (
+                          <button
+                            onClick={() => removeWhaleAddress(item.address)}
+                            className="rounded-xl border border-slate-700 px-3 py-2 text-xs hover:bg-slate-800"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
             <h2 className="text-2xl font-bold">Add DCA buy</h2>
@@ -524,7 +714,7 @@ export default function LcaiCompanionPhase1() {
         </div>
 
         <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
-          <h2 className="text-2xl font-bold">Phase 3 checklist</h2>
+          <h2 className="text-2xl font-bold">Phase 4 checklist</h2>
 
           <div className="mt-4 grid gap-3 md:grid-cols-2">
             <Check text="Connect MetaMask and read real LCAI balance" />
@@ -541,6 +731,10 @@ export default function LcaiCompanionPhase1() {
             <Check text="Classify updates: listing, build, governance, security, general" />
             <Check text="Link each update back to the official forum" />
             <Check text="Auto-refresh official news every 10 minutes" />
+            <Check text="Monitor the main Uniswap V3 LCAI/WETH liquidity pool balance" />
+            <Check text="Add custom whale wallets to a local watchlist" />
+            <Check text="Read whale balances directly from Ethereum through MetaMask" />
+            <Check text="Link watched wallets to Etherscan for manual investigation" />
           </div>
         </div>
       </div>
