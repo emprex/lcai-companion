@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ethers } from "ethers";
-import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock, Newspaper, ExternalLink, Activity, Search, Droplets, ArrowRightLeft, Bell, Brain, Gauge, ShieldCheck, Download, Upload, Database, RotateCcw, BarChart3, Calculator } from "lucide-react";
+import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock, Newspaper, ExternalLink, Activity, Search, Droplets, ArrowRightLeft, Bell, Brain, Gauge, ShieldCheck, Download, Upload, Database, RotateCcw, BarChart3, Calculator, BellRing, Siren, Save } from "lucide-react";
 import { motion } from "framer-motion";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 
@@ -238,6 +238,84 @@ function estimateMilestoneDate(weeksFromNow) {
   });
 }
 
+const DEFAULT_ALERT_SETTINGS = {
+  priceAbove: 0.005,
+  priceBelow: 0.0035,
+  volumeAbove: 300000,
+  transferAbove: 1000000,
+  enableListingNews: true,
+  enableRedHealth: true,
+  browserNotifications: false,
+  autoCheck: true,
+};
+
+function loadAlertSettings() {
+  try {
+    const saved = localStorage.getItem("lcai_alert_settings_v1");
+    return saved ? { ...DEFAULT_ALERT_SETTINGS, ...JSON.parse(saved) } : DEFAULT_ALERT_SETTINGS;
+  } catch {
+    return DEFAULT_ALERT_SETTINGS;
+  }
+}
+
+function buildAlertEvents({ lcaiPriceUsd, volume24hUsd, newsItems, largeTransfers, healthReport, alertSettings }) {
+  const events = [];
+
+  if (alertSettings.priceAbove && lcaiPriceUsd >= Number(alertSettings.priceAbove)) {
+    events.push({
+      type: "Price breakout",
+      severity: "positive",
+      message: `LCAI is above your breakout alert: $${Number(alertSettings.priceAbove).toFixed(6)}.`,
+    });
+  }
+
+  if (alertSettings.priceBelow && lcaiPriceUsd <= Number(alertSettings.priceBelow)) {
+    events.push({
+      type: "Price danger",
+      severity: "risk",
+      message: `LCAI is below your danger alert: $${Number(alertSettings.priceBelow).toFixed(6)}.`,
+    });
+  }
+
+  if (alertSettings.volumeAbove && typeof volume24hUsd === "number" && volume24hUsd >= Number(alertSettings.volumeAbove)) {
+    events.push({
+      type: "Volume spike",
+      severity: "positive",
+      message: `24h volume is above $${formatNumber(Number(alertSettings.volumeAbove), 0)}.`,
+    });
+  }
+
+  if (alertSettings.enableListingNews) {
+    const listingItems = newsItems.filter((item) => item.category === "Listing watch");
+    if (listingItems.length) {
+      events.push({
+        type: "Listing news",
+        severity: "positive",
+        message: `${listingItems.length} official update(s) mention exchange/listing keywords.`,
+      });
+    }
+  }
+
+  const largeWhaleTransfers = largeTransfers.filter((tx) => tx.amount >= Number(alertSettings.transferAbove || 0));
+  if (alertSettings.transferAbove && largeWhaleTransfers.length) {
+    events.push({
+      type: "Whale transfer",
+      severity: "risk",
+      message: `${largeWhaleTransfers.length} transfer(s) above ${formatNumber(Number(alertSettings.transferAbove), 0)} LCAI detected.`,
+    });
+  }
+
+  if (alertSettings.enableRedHealth && healthReport?.status === "RED") {
+    events.push({
+      type: "Health score RED",
+      severity: "risk",
+      message: "LCAI health score is RED. Do not add extra until conditions improve.",
+    });
+  }
+
+  return events;
+}
+
 export default function LcaiCompanionPhase1() {
   const [walletAddress, setWalletAddress] = useState("");
   const [chainId, setChainId] = useState(null);
@@ -269,6 +347,13 @@ export default function LcaiCompanionPhase1() {
   const [transferBlockRange, setTransferBlockRange] = useState(DEFAULT_TRANSFER_BLOCK_RANGE);
   const [manualGbp, setManualGbp] = useState("50");
   const [purchaseHistory, setPurchaseHistory] = useState([]);
+  const [alertSettings, setAlertSettings] = useState(loadAlertSettings);
+  const [alertEvents, setAlertEvents] = useState([]);
+  const [alertStatus, setAlertStatus] = useState("Alerts not checked yet.");
+  const [alertsLastChecked, setAlertsLastChecked] = useState(null);
+  const [notificationPermission, setNotificationPermission] = useState(
+    typeof Notification !== "undefined" ? Notification.permission : "unsupported"
+  );
 
   useEffect(() => {
     const saved = localStorage.getItem("lcai_purchase_history_v1");
@@ -300,6 +385,10 @@ export default function LcaiCompanionPhase1() {
   useEffect(() => {
     localStorage.setItem("lcai_whale_watchlist_v1", JSON.stringify(whaleItems.map(cleanWhaleForStorage)));
   }, [whaleItems]);
+
+  useEffect(() => {
+    localStorage.setItem("lcai_alert_settings_v1", JSON.stringify(alertSettings));
+  }, [alertSettings]);
 
   useEffect(() => {
     fetchLivePrice();
@@ -637,6 +726,51 @@ export default function LcaiCompanionPhase1() {
     setStatus("Local app data reset. Your wallet and tokens were not touched.");
   }
 
+  function updateAlertSetting(field, value) {
+    setAlertSettings((prev) => ({
+      ...prev,
+      [field]: value,
+    }));
+  }
+
+  async function requestBrowserNotifications() {
+    if (typeof Notification === "undefined") {
+      setAlertStatus("Browser notifications are not supported here.");
+      setNotificationPermission("unsupported");
+      return;
+    }
+
+    const permission = await Notification.requestPermission();
+    setNotificationPermission(permission);
+
+    if (permission === "granted") {
+      updateAlertSetting("browserNotifications", true);
+      setAlertStatus("Browser notifications enabled.");
+    } else {
+      updateAlertSetting("browserNotifications", false);
+      setAlertStatus("Browser notifications not allowed.");
+    }
+  }
+
+  function checkAlertsNow() {
+    setAlertEvents(activeAlertEvents);
+    setAlertsLastChecked(new Date());
+    setAlertStatus(activeAlertEvents.length ? `${activeAlertEvents.length} active alert(s).` : "No active alerts.");
+
+    if (
+      alertSettings.browserNotifications &&
+      notificationPermission === "granted" &&
+      typeof Notification !== "undefined" &&
+      activeAlertEvents.length
+    ) {
+      activeAlertEvents.slice(0, 3).forEach((event) => {
+        new Notification(`LCAI alert: ${event.type}`, {
+          body: event.message,
+        });
+      });
+    }
+  }
+
   async function connectWallet() {
     if (!window.ethereum) {
       setStatus("MetaMask not detected. Install MetaMask or open this app inside the MetaMask browser.");
@@ -762,6 +896,25 @@ export default function LcaiCompanionPhase1() {
       };
     });
   }, [balance, stats.weeklyTokens]);
+
+  const activeAlertEvents = useMemo(() => {
+    return buildAlertEvents({
+      lcaiPriceUsd,
+      volume24hUsd,
+      newsItems,
+      largeTransfers,
+      healthReport,
+      alertSettings,
+    });
+  }, [lcaiPriceUsd, volume24hUsd, newsItems, largeTransfers, healthReport, alertSettings]);
+
+  useEffect(() => {
+    if (!alertSettings.autoCheck) return;
+
+    setAlertEvents(activeAlertEvents);
+    setAlertsLastChecked(new Date());
+    setAlertStatus(activeAlertEvents.length ? `${activeAlertEvents.length} active alert(s).` : "No active alerts.");
+  }, [activeAlertEvents, alertSettings.autoCheck]);
 
   const isEthereum = chainId === 1;
 
@@ -1287,6 +1440,146 @@ export default function LcaiCompanionPhase1() {
           </div>
         </div>
 
+
+        <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
+          <div className="flex items-center gap-2 text-slate-400">
+            <BellRing size={20} />
+            <span className="text-sm uppercase tracking-[0.2em]">Phase 8</span>
+          </div>
+
+          <h2 className="text-2xl font-bold mt-2">LCAI alert center</h2>
+
+          <p className="text-slate-300 mt-2">
+            Local alert system for price levels, volume spikes, listing news, whale transfers, and RED health score.
+          </p>
+
+          <div className="mt-5 grid gap-4 lg:grid-cols-3">
+            <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4">
+              <h3 className="font-semibold flex items-center gap-2">
+                <Siren size={18} /> Alert rules
+              </h3>
+
+              <label className="block mt-4 text-sm text-slate-300">Price above USD</label>
+              <input
+                type="number"
+                step="0.000001"
+                value={alertSettings.priceAbove}
+                onChange={(e) => updateAlertSetting("priceAbove", Number(e.target.value))}
+                className="mt-2 w-full rounded-2xl bg-slate-900 border border-slate-700 px-4 py-3 outline-none focus:border-white text-sm"
+              />
+
+              <label className="block mt-4 text-sm text-slate-300">Price below USD</label>
+              <input
+                type="number"
+                step="0.000001"
+                value={alertSettings.priceBelow}
+                onChange={(e) => updateAlertSetting("priceBelow", Number(e.target.value))}
+                className="mt-2 w-full rounded-2xl bg-slate-900 border border-slate-700 px-4 py-3 outline-none focus:border-white text-sm"
+              />
+
+              <label className="block mt-4 text-sm text-slate-300">24h volume above USD</label>
+              <input
+                type="number"
+                value={alertSettings.volumeAbove}
+                onChange={(e) => updateAlertSetting("volumeAbove", Number(e.target.value))}
+                className="mt-2 w-full rounded-2xl bg-slate-900 border border-slate-700 px-4 py-3 outline-none focus:border-white text-sm"
+              />
+
+              <label className="block mt-4 text-sm text-slate-300">Whale transfer above LCAI</label>
+              <input
+                type="number"
+                value={alertSettings.transferAbove}
+                onChange={(e) => updateAlertSetting("transferAbove", Number(e.target.value))}
+                className="mt-2 w-full rounded-2xl bg-slate-900 border border-slate-700 px-4 py-3 outline-none focus:border-white text-sm"
+              />
+            </div>
+
+            <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4">
+              <h3 className="font-semibold flex items-center gap-2">
+                <Save size={18} /> Alert options
+              </h3>
+
+              <label className="mt-4 flex items-center gap-3 text-sm text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={alertSettings.enableListingNews}
+                  onChange={(e) => updateAlertSetting("enableListingNews", e.target.checked)}
+                />
+                Alert on exchange/listing news
+              </label>
+
+              <label className="mt-4 flex items-center gap-3 text-sm text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={alertSettings.enableRedHealth}
+                  onChange={(e) => updateAlertSetting("enableRedHealth", e.target.checked)}
+                />
+                Alert when health score is RED
+              </label>
+
+              <label className="mt-4 flex items-center gap-3 text-sm text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={alertSettings.autoCheck}
+                  onChange={(e) => updateAlertSetting("autoCheck", e.target.checked)}
+                />
+                Auto-check alerts while app is open
+              </label>
+
+              <button
+                onClick={requestBrowserNotifications}
+                className="mt-5 w-full rounded-2xl border border-slate-700 px-4 py-3 font-semibold hover:bg-slate-800"
+              >
+                Enable browser notifications
+              </button>
+
+              <p className="mt-3 text-xs text-slate-500">
+                Notification status: {notificationPermission}. Alerts are local to this browser.
+              </p>
+
+              <button
+                onClick={checkAlertsNow}
+                className="mt-5 w-full rounded-2xl bg-white text-slate-950 px-4 py-3 font-semibold hover:bg-slate-200"
+              >
+                Check alerts now
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4">
+              <h3 className="font-semibold">Active alerts</h3>
+              <p className="text-sm text-slate-400 mt-2">{alertStatus}</p>
+
+              {alertsLastChecked && (
+                <p className="text-xs text-slate-500 mt-1">
+                  Last checked: {alertsLastChecked.toLocaleString()}
+                </p>
+              )}
+
+              <div className="mt-4 space-y-3">
+                {alertEvents.length === 0 ? (
+                  <div className="rounded-xl border border-slate-800 p-3 text-sm text-slate-400">
+                    No active alerts from current data.
+                  </div>
+                ) : (
+                  alertEvents.map((event) => (
+                    <div
+                      key={`${event.type}-${event.message}`}
+                      className="rounded-xl border border-slate-800 p-3 text-sm"
+                    >
+                      <div className="font-semibold">{event.type}</div>
+                      <div className="text-slate-400 mt-1">{event.message}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+
+          <p className="mt-4 text-xs text-slate-500">
+            Best workflow: refresh live price, refresh news, refresh whale balances, scan large transfers, then check alerts.
+          </p>
+        </div>
+
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
             <h2 className="text-2xl font-bold">Add DCA buy</h2>
@@ -1371,7 +1664,7 @@ export default function LcaiCompanionPhase1() {
         </div>
 
         <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
-          <h2 className="text-2xl font-bold">Phase 7 checklist</h2>
+          <h2 className="text-2xl font-bold">Phase 8 checklist</h2>
 
           <div className="mt-4 grid gap-3 md:grid-cols-2">
             <Check text="Connect MetaMask and read real LCAI balance" />
@@ -1406,6 +1699,13 @@ export default function LcaiCompanionPhase1() {
             <Check text="Import full backup including settings and whale watchlist" />
             <Check text="Persist custom whale watchlist in local storage" />
             <Check text="Reset local app data safely without touching MetaMask" />
+            <Check text="Create configurable price alerts" />
+            <Check text="Create volume spike alerts" />
+            <Check text="Create listing news alerts" />
+            <Check text="Create whale transfer alerts" />
+            <Check text="Create RED health score alerts" />
+            <Check text="Save alert settings locally in the browser" />
+            <Check text="Support optional browser notifications" />
             <Check text="Show total logged tokens and total invested" />
             <Check text="Calculate average buy price and logged P/L" />
             <Check text="Display LCAI accumulation chart from DCA journal" />
