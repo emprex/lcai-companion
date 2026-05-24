@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ethers } from "ethers";
-import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock, Newspaper, ExternalLink, Activity, Search, Droplets, ArrowRightLeft, Bell, Brain, Gauge, ShieldCheck, Download, Upload, Database, RotateCcw, BarChart3, Calculator, BellRing, Siren, Save } from "lucide-react";
+import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock, Newspaper, ExternalLink, Activity, Search, Droplets, ArrowRightLeft, Bell, Brain, Gauge, ShieldCheck, Download, Upload, Database, RotateCcw, BarChart3, Calculator, BellRing, Siren, Save, Rocket, Coins, Scale } from "lucide-react";
 import { motion } from "framer-motion";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 
@@ -314,6 +314,31 @@ function buildAlertEvents({ lcaiPriceUsd, volume24hUsd, newsItems, largeTransfer
   }
 
   return events;
+}
+
+function buildScenarioRows({ balance, totalInvested }) {
+  const prices = [0.01, 0.05, 0.1, 0.5, 1, 5, 10, 20];
+
+  return prices.map((price) => {
+    const valueUsd = balance * price;
+    const valueGbp = valueUsd / 1.27;
+    const profitGbp = valueGbp - totalInvested;
+    const multiple = totalInvested > 0 ? valueGbp / totalInvested : 0;
+
+    return {
+      price,
+      valueUsd,
+      valueGbp,
+      profitGbp,
+      multiple,
+    };
+  });
+}
+
+function calculateRecoveryTokens(totalInvestedGbp, targetPriceUsd, gbpUsd = 1.27) {
+  if (!totalInvestedGbp || !targetPriceUsd) return 0;
+  const targetPriceGbp = targetPriceUsd / gbpUsd;
+  return totalInvestedGbp / targetPriceGbp;
 }
 
 export default function LcaiCompanionPhase1() {
@@ -915,6 +940,16 @@ export default function LcaiCompanionPhase1() {
     setAlertsLastChecked(new Date());
     setAlertStatus(activeAlertEvents.length ? `${activeAlertEvents.length} active alert(s).` : "No active alerts.");
   }, [activeAlertEvents, alertSettings.autoCheck]);
+
+  const scenarioRows = useMemo(() => {
+    return buildScenarioRows({
+      balance,
+      totalInvested: stats.totalInvested,
+    });
+  }, [balance, stats.totalInvested]);
+
+  const recoveryTokensAt10c = calculateRecoveryTokens(stats.totalInvested, 0.10, gbpUsd);
+  const recoveryTokensAt1 = calculateRecoveryTokens(stats.totalInvested, 1, gbpUsd);
 
   const isEthereum = chainId === 1;
 
@@ -1580,6 +1615,89 @@ export default function LcaiCompanionPhase1() {
           </p>
         </div>
 
+
+        <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
+          <div className="flex items-center gap-2 text-slate-400">
+            <Rocket size={20} />
+            <span className="text-sm uppercase tracking-[0.2em]">Phase 9</span>
+          </div>
+
+          <h2 className="text-2xl font-bold mt-2">Portfolio scenario simulator</h2>
+
+          <p className="text-slate-300 mt-2">
+            Model your LCAI bag at different future prices. This is not a prediction — it is a planning tool for discipline and profit-taking.
+          </p>
+
+          <div className="mt-5 grid gap-4 md:grid-cols-3">
+            <MiniStat label="Current LCAI bag" value={formatNumber(balance, 2)} />
+            <MiniStat label="Logged invested" value={`£${formatNumber(stats.totalInvested, 2)}`} />
+            <MiniStat label="Moon target" value="1,000,000 LCAI" />
+          </div>
+
+          <div className="mt-6 overflow-hidden rounded-2xl border border-slate-800">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-950 text-slate-400">
+                <tr>
+                  <th className="text-left p-3">LCAI price</th>
+                  <th className="text-right p-3">Value USD</th>
+                  <th className="text-right p-3">Value GBP</th>
+                  <th className="text-right p-3">Profit/Loss GBP</th>
+                  <th className="text-right p-3">Multiple</th>
+                </tr>
+              </thead>
+
+              <tbody>
+                {scenarioRows.map((row) => (
+                  <tr key={row.price} className="border-t border-slate-800">
+                    <td className="p-3">${row.price.toFixed(row.price < 1 ? 2 : 0)}</td>
+                    <td className="p-3 text-right">${formatNumber(row.valueUsd, 2)}</td>
+                    <td className="p-3 text-right">£{formatNumber(row.valueGbp, 2)}</td>
+                    <td className="p-3 text-right">£{formatNumber(row.profitGbp, 2)}</td>
+                    <td className="p-3 text-right">{stats.totalInvested ? `${formatNumber(row.multiple, 2)}x` : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="mt-6 grid gap-4 lg:grid-cols-3">
+            <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4">
+              <div className="flex items-center gap-2 text-slate-400">
+                <Coins size={18} />
+                <span className="font-semibold text-slate-200">Original investment recovery</span>
+              </div>
+              <p className="text-sm text-slate-300 mt-3">
+                If LCAI reaches $0.10, selling about <strong>{formatNumber(recoveryTokensAt10c, 0)} LCAI</strong> could recover your logged invested amount.
+              </p>
+              <p className="text-sm text-slate-300 mt-2">
+                If LCAI reaches $1, selling about <strong>{formatNumber(recoveryTokensAt1, 0)} LCAI</strong> could recover your logged invested amount.
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4">
+              <div className="flex items-center gap-2 text-slate-400">
+                <Scale size={18} />
+                <span className="font-semibold text-slate-200">Profit-taking ladder</span>
+              </div>
+              <ul className="text-sm text-slate-300 mt-3 space-y-2">
+                <li>At 2x: consider taking 10–20% only if liquidity is good.</li>
+                <li>At 5x: consider recovering original investment.</li>
+                <li>At 10x+: protect profit, keep a moon bag.</li>
+              </ul>
+            </div>
+
+            <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4">
+              <div className="flex items-center gap-2 text-slate-400">
+                <AlertTriangle size={18} />
+                <span className="font-semibold text-slate-200">Discipline rule</span>
+              </div>
+              <p className="text-sm text-slate-300 mt-3">
+                Big numbers are motivation, not permission to overbuy. Keep the £50/week cap unless the project becomes clearly de-risked.
+              </p>
+            </div>
+          </div>
+        </div>
+
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
             <h2 className="text-2xl font-bold">Add DCA buy</h2>
@@ -1664,7 +1782,7 @@ export default function LcaiCompanionPhase1() {
         </div>
 
         <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
-          <h2 className="text-2xl font-bold">Phase 8 checklist</h2>
+          <h2 className="text-2xl font-bold">Phase 9 checklist</h2>
 
           <div className="mt-4 grid gap-3 md:grid-cols-2">
             <Check text="Connect MetaMask and read real LCAI balance" />
@@ -1699,6 +1817,11 @@ export default function LcaiCompanionPhase1() {
             <Check text="Import full backup including settings and whale watchlist" />
             <Check text="Persist custom whale watchlist in local storage" />
             <Check text="Reset local app data safely without touching MetaMask" />
+            <Check text="Simulate portfolio value at future LCAI prices" />
+            <Check text="Show USD and GBP values for each scenario" />
+            <Check text="Estimate profit/loss against logged investment" />
+            <Check text="Calculate original investment recovery amount" />
+            <Check text="Add profit-taking ladder for discipline" />
             <Check text="Create configurable price alerts" />
             <Check text="Create volume spike alerts" />
             <Check text="Create listing news alerts" />
