@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { ethers } from "ethers";
-import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock, Newspaper, ExternalLink, Activity, Search, Droplets, ArrowRightLeft, Bell, Brain, Gauge, ShieldCheck, Download, Upload, Database, RotateCcw } from "lucide-react";
+import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock, Newspaper, ExternalLink, Activity, Search, Droplets, ArrowRightLeft, Bell, Brain, Gauge, ShieldCheck, Download, Upload, Database, RotateCcw, BarChart3, Calculator } from "lucide-react";
 import { motion } from "framer-motion";
+import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 
 const LCAI_CONTRACT = "0x9ca8530ca349c966fe9ef903df17a75b8a778927";
 const TARGET_TOKENS = 1_000_000;
@@ -203,6 +204,38 @@ function formatNumber(value, decimals = 2) {
     maximumFractionDigits: decimals,
     minimumFractionDigits: decimals,
   }).format(value);
+}
+
+function buildDcaChartData(purchaseHistory) {
+  let cumulativeTokens = 0;
+  let cumulativeGbp = 0;
+
+  return [...purchaseHistory]
+    .sort((a, b) => new Date(a.date) - new Date(b.date))
+    .map((item) => {
+      cumulativeTokens += Number(item.tokens || 0);
+      cumulativeGbp += Number(item.gbp || 0);
+
+      return {
+        date: item.date,
+        tokens: Math.round(cumulativeTokens),
+        invested: Number(cumulativeGbp.toFixed(2)),
+        avgPrice: cumulativeTokens ? Number((cumulativeGbp / cumulativeTokens).toFixed(6)) : 0,
+      };
+    });
+}
+
+function estimateMilestoneDate(weeksFromNow) {
+  if (!Number.isFinite(weeksFromNow) || weeksFromNow <= 0) return "Reached";
+
+  const date = new Date();
+  date.setDate(date.getDate() + Math.ceil(weeksFromNow * 7));
+
+  return date.toLocaleDateString("en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
 }
 
 export default function LcaiCompanionPhase1() {
@@ -688,6 +721,10 @@ export default function LcaiCompanionPhase1() {
     const totalInvested = purchaseHistory.reduce((sum, p) => sum + Number(p.gbp || 0), 0);
     const totalLoggedTokens = purchaseHistory.reduce((sum, p) => sum + Number(p.tokens || 0), 0);
     const avgBuyPriceGbp = totalLoggedTokens > 0 ? totalInvested / totalLoggedTokens : 0;
+    const avgBuyPriceUsd = avgBuyPriceGbp * gbpUsd;
+    const loggedTokenValueGbp = gbpUsd ? (totalLoggedTokens * lcaiPriceUsd) / gbpUsd : 0;
+    const loggedPnLGbp = loggedTokenValueGbp - totalInvested;
+    const loggedPnLPercent = totalInvested > 0 ? (loggedPnLGbp / totalInvested) * 100 : 0;
 
     return {
       valueUsd,
@@ -699,12 +736,32 @@ export default function LcaiCompanionPhase1() {
       totalInvested,
       totalLoggedTokens,
       avgBuyPriceGbp,
+      avgBuyPriceUsd,
+      loggedTokenValueGbp,
+      loggedPnLGbp,
+      loggedPnLPercent,
     };
   }, [balance, lcaiPriceUsd, gbpUsd, purchaseHistory]);
 
   const healthReport = useMemo(() => {
     return buildHealthReport({ priceChange24h, volume24hUsd, newsItems, largeTransfers, whaleItems });
   }, [priceChange24h, volume24hUsd, newsItems, largeTransfers, whaleItems]);
+
+  const dcaChartData = useMemo(() => buildDcaChartData(purchaseHistory), [purchaseHistory]);
+
+  const milestoneRows = useMemo(() => {
+    return [50000, 100000, 250000, 500000, 1000000].map((target) => {
+      const remainingTokens = Math.max(target - balance, 0);
+      const weeks = stats.weeklyTokens > 0 ? remainingTokens / stats.weeklyTokens : 0;
+
+      return {
+        target,
+        remainingTokens,
+        weeks,
+        date: estimateMilestoneDate(weeks),
+      };
+    });
+  }, [balance, stats.weeklyTokens]);
 
   const isEthereum = chainId === 1;
 
@@ -1148,6 +1205,88 @@ export default function LcaiCompanionPhase1() {
           </div>
         </div>
 
+
+        <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
+          <div className="flex items-center gap-2 text-slate-400">
+            <BarChart3 size={20} />
+            <span className="text-sm uppercase tracking-[0.2em]">Phase 7</span>
+          </div>
+
+          <h2 className="text-2xl font-bold mt-2">Advanced DCA analytics</h2>
+
+          <p className="text-slate-300 mt-2">
+            Track your real accumulation, average buy price, estimated profit/loss on logged buys, and milestone path to 1,000,000 LCAI.
+          </p>
+
+          <div className="mt-5 grid gap-4 md:grid-cols-4">
+            <MiniStat label="Logged tokens" value={formatNumber(stats.totalLoggedTokens, 2)} />
+            <MiniStat label="Total invested" value={`£${formatNumber(stats.totalInvested, 2)}`} />
+            <MiniStat label="Avg buy price" value={stats.avgBuyPriceGbp ? `£${stats.avgBuyPriceGbp.toFixed(6)}` : "—"} />
+            <MiniStat
+              label="Logged P/L"
+              value={stats.totalInvested ? `£${formatNumber(stats.loggedPnLGbp, 2)} (${formatNumber(stats.loggedPnLPercent, 2)}%)` : "—"}
+            />
+          </div>
+
+          <div className="mt-6 grid gap-6 lg:grid-cols-2">
+            <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4 min-h-[320px]">
+              <h3 className="font-semibold flex items-center gap-2">
+                <Calculator size={18} /> Accumulation chart
+              </h3>
+
+              {dcaChartData.length ? (
+                <div className="mt-4 h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={dcaChartData} margin={{ top: 10, right: 20, left: 0, bottom: 10 }}>
+                      <CartesianGrid strokeDasharray="3 3" />
+                      <XAxis dataKey="date" tick={{ fontSize: 12 }} />
+                      <YAxis tick={{ fontSize: 12 }} />
+                      <Tooltip />
+                      <Line type="monotone" dataKey="tokens" name="Cumulative LCAI" strokeWidth={2} dot={false} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <div className="mt-4 rounded-xl border border-slate-800 p-4 text-slate-400">
+                  Add DCA buys to generate your accumulation chart.
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4">
+              <h3 className="font-semibold">Milestone path</h3>
+
+              <div className="mt-4 overflow-hidden rounded-xl border border-slate-800">
+                <table className="w-full text-sm">
+                  <thead className="bg-slate-900 text-slate-400">
+                    <tr>
+                      <th className="text-left p-3">Target</th>
+                      <th className="text-right p-3">Needed</th>
+                      <th className="text-right p-3">Weeks</th>
+                      <th className="text-right p-3">Est. date</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {milestoneRows.map((row) => (
+                      <tr key={row.target} className="border-t border-slate-800">
+                        <td className="p-3">{formatNumber(row.target, 0)} LCAI</td>
+                        <td className="p-3 text-right">{formatNumber(row.remainingTokens, 0)}</td>
+                        <td className="p-3 text-right">{row.remainingTokens === 0 ? "—" : formatNumber(row.weeks, 1)}</td>
+                        <td className="p-3 text-right text-slate-400">{row.date}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <p className="mt-3 text-xs text-slate-500">
+                Milestone dates use current live price and £50/week DCA. If price rises, you receive fewer tokens; if price falls, you receive more.
+              </p>
+            </div>
+          </div>
+        </div>
+
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
             <h2 className="text-2xl font-bold">Add DCA buy</h2>
@@ -1232,7 +1371,7 @@ export default function LcaiCompanionPhase1() {
         </div>
 
         <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
-          <h2 className="text-2xl font-bold">Phase 6 checklist</h2>
+          <h2 className="text-2xl font-bold">Phase 7 checklist</h2>
 
           <div className="mt-4 grid gap-3 md:grid-cols-2">
             <Check text="Connect MetaMask and read real LCAI balance" />
@@ -1267,6 +1406,11 @@ export default function LcaiCompanionPhase1() {
             <Check text="Import full backup including settings and whale watchlist" />
             <Check text="Persist custom whale watchlist in local storage" />
             <Check text="Reset local app data safely without touching MetaMask" />
+            <Check text="Show total logged tokens and total invested" />
+            <Check text="Calculate average buy price and logged P/L" />
+            <Check text="Display LCAI accumulation chart from DCA journal" />
+            <Check text="Estimate milestones to 50k, 100k, 250k, 500k, and 1M LCAI" />
+            <Check text="Use current live price and £50/week plan for projections" />
           </div>
         </div>
       </div>
