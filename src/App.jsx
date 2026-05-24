@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ethers } from "ethers";
-import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock, Newspaper, ExternalLink, Activity, Search, Droplets, ArrowRightLeft, Bell, Brain, Gauge, ShieldCheck } from "lucide-react";
+import { Wallet, Target, PoundSterling, TrendingUp, Plus, Trash2, AlertTriangle, RefreshCw, Wifi, WifiOff, Clock, Newspaper, ExternalLink, Activity, Search, Droplets, ArrowRightLeft, Bell, Brain, Gauge, ShieldCheck, Download, Upload, Database, RotateCcw } from "lucide-react";
 import { motion } from "framer-motion";
 
 const LCAI_CONTRACT = "0x9ca8530ca349c966fe9ef903df17a75b8a778927";
@@ -145,6 +145,52 @@ function buildHealthReport({ priceChange24h, volume24hUsd, newsItems, largeTrans
   return { score, status, verdict, positives, risks };
 }
 
+function downloadTextFile(filename, content, mimeType = "text/plain") {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+function csvCell(value) {
+  const text = String(value ?? "");
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
+function parseSimpleCsv(text) {
+  const lines = text.split(/\r?\n/).filter(Boolean);
+  if (lines.length <= 1) return [];
+
+  return lines
+    .slice(1)
+    .map((line) => {
+      const columns = line.match(/("(?:""|[^"])*"|[^,]+)/g)?.map((value) =>
+        value.replace(/^"|"$/g, "").replaceAll('""', '"')
+      ) || [];
+
+      return {
+        id: crypto.randomUUID(),
+        date: columns[0] || new Date().toISOString().slice(0, 10),
+        tokens: Number(columns[1] || 0),
+        gbp: Number(columns[2] || 0),
+      };
+    })
+    .filter((row) => row.tokens > 0 && row.gbp > 0);
+}
+
+function cleanWhaleForStorage(item) {
+  return {
+    label: item.label || "Custom wallet",
+    address: item.address,
+    type: item.type || "Manual watch",
+  };
+}
+
 const ERC20_ABI = [
   "function balanceOf(address owner) view returns (uint256)",
   "function decimals() view returns (uint8)",
@@ -200,11 +246,27 @@ export default function LcaiCompanionPhase1() {
         setPurchaseHistory([]);
       }
     }
+
+    const savedWhales = localStorage.getItem("lcai_whale_watchlist_v1");
+    if (savedWhales) {
+      try {
+        const parsed = JSON.parse(savedWhales);
+        const pool = DEFAULT_WHALE_WATCHLIST[0];
+        const custom = parsed.filter((item) => item.address?.toLowerCase() !== pool.address.toLowerCase());
+        setWhaleItems([pool, ...custom].map((item) => ({ ...item, balance: null, valueUsd: null })));
+      } catch {
+        setWhaleItems(DEFAULT_WHALE_WATCHLIST.map((item) => ({ ...item, balance: null, valueUsd: null })));
+      }
+    }
   }, []);
 
   useEffect(() => {
     localStorage.setItem("lcai_purchase_history_v1", JSON.stringify(purchaseHistory));
   }, [purchaseHistory]);
+
+  useEffect(() => {
+    localStorage.setItem("lcai_whale_watchlist_v1", JSON.stringify(whaleItems.map(cleanWhaleForStorage)));
+  }, [whaleItems]);
 
   useEffect(() => {
     fetchLivePrice();
@@ -431,6 +493,115 @@ export default function LcaiCompanionPhase1() {
     } finally {
       setTransferLoading(false);
     }
+  }
+
+  function exportDcaCsv() {
+    const header = ["date", "tokens", "gbp", "price_per_token_gbp"];
+    const rows = purchaseHistory.map((item) => [
+      item.date,
+      item.tokens,
+      item.gbp,
+      Number(item.gbp) / Number(item.tokens),
+    ]);
+
+    const csv = [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\n");
+    downloadTextFile(`lcai-dca-journal-${new Date().toISOString().slice(0, 10)}.csv`, csv, "text/csv");
+    setStatus("DCA journal exported as CSV.");
+  }
+
+  function exportFullBackup() {
+    const backup = {
+      app: "LCAI Companion",
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      purchaseHistory,
+      whaleWatchlist: whaleItems.map(cleanWhaleForStorage),
+      settings: {
+        lcaiPriceUsd,
+        gbpUsd,
+        transferThreshold: Number(transferThreshold),
+        transferBlockRange: Number(transferBlockRange),
+      },
+    };
+
+    downloadTextFile(
+      `lcai-companion-backup-${new Date().toISOString().slice(0, 10)}.json`,
+      JSON.stringify(backup, null, 2),
+      "application/json"
+    );
+    setStatus("Full app backup exported as JSON.");
+  }
+
+  function importDcaCsv(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+
+    reader.onload = () => {
+      try {
+        const imported = parseSimpleCsv(String(reader.result || ""));
+        if (!imported.length) throw new Error("No valid DCA rows found.");
+
+        setPurchaseHistory((prev) => [...imported, ...prev]);
+        setStatus(`Imported ${imported.length} DCA row(s) from CSV.`);
+      } catch (error) {
+        setStatus(error?.message || "Could not import CSV.");
+      } finally {
+        event.target.value = "";
+      }
+    };
+
+    reader.readAsText(file);
+  }
+
+  function importFullBackup(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+
+    reader.onload = () => {
+      try {
+        const backup = JSON.parse(String(reader.result || "{}"));
+
+        if (Array.isArray(backup.purchaseHistory)) {
+          setPurchaseHistory(backup.purchaseHistory);
+        }
+
+        if (Array.isArray(backup.whaleWatchlist)) {
+          const pool = DEFAULT_WHALE_WATCHLIST[0];
+          const custom = backup.whaleWatchlist.filter((item) => item.address?.toLowerCase() !== pool.address.toLowerCase());
+          setWhaleItems([pool, ...custom].map((item) => ({ ...item, balance: null, valueUsd: null })));
+        }
+
+        if (backup.settings) {
+          if (backup.settings.lcaiPriceUsd) setLcaiPriceUsd(Number(backup.settings.lcaiPriceUsd));
+          if (backup.settings.gbpUsd) setGbpUsd(Number(backup.settings.gbpUsd));
+          if (backup.settings.transferThreshold) setTransferThreshold(Number(backup.settings.transferThreshold));
+          if (backup.settings.transferBlockRange) setTransferBlockRange(Number(backup.settings.transferBlockRange));
+        }
+
+        setStatus("Full app backup imported successfully.");
+      } catch (error) {
+        setStatus(error?.message || "Could not import backup.");
+      } finally {
+        event.target.value = "";
+      }
+    };
+
+    reader.readAsText(file);
+  }
+
+  function resetLocalAppData() {
+    const confirmed = window.confirm("Reset DCA journal and custom whale watchlist on this browser? This cannot be undone unless you exported a backup.");
+    if (!confirmed) return;
+
+    setPurchaseHistory([]);
+    setWhaleItems(DEFAULT_WHALE_WATCHLIST.map((item) => ({ ...item, balance: null, valueUsd: null })));
+    localStorage.removeItem("lcai_purchase_history_v1");
+    localStorage.removeItem("lcai_whale_watchlist_v1");
+    setStatus("Local app data reset. Your wallet and tokens were not touched.");
   }
 
   async function connectWallet() {
@@ -925,6 +1096,58 @@ export default function LcaiCompanionPhase1() {
           </div>
         </div>
 
+        <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
+          <div className="flex items-center gap-2 text-slate-400">
+            <Database size={20} />
+            <span className="text-sm uppercase tracking-[0.2em]">Phase 6</span>
+          </div>
+
+          <h2 className="text-2xl font-bold mt-2">Backup and export center</h2>
+
+          <p className="text-slate-300 mt-2">
+            Protect your DCA history and whale watchlist. Backups download to your computer only — no cloud account needed.
+          </p>
+
+          <div className="mt-5 grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+            <button
+              onClick={exportDcaCsv}
+              className="rounded-2xl bg-white text-slate-950 px-4 py-3 font-semibold hover:bg-slate-200 flex items-center justify-center gap-2"
+            >
+              <Download size={18} /> Export DCA CSV
+            </button>
+
+            <button
+              onClick={exportFullBackup}
+              className="rounded-2xl bg-white text-slate-950 px-4 py-3 font-semibold hover:bg-slate-200 flex items-center justify-center gap-2"
+            >
+              <Download size={18} /> Full JSON backup
+            </button>
+
+            <label className="rounded-2xl border border-slate-700 px-4 py-3 font-semibold hover:bg-slate-800 flex items-center justify-center gap-2 cursor-pointer">
+              <Upload size={18} /> Import DCA CSV
+              <input type="file" accept=".csv,text/csv" onChange={importDcaCsv} className="hidden" />
+            </label>
+
+            <label className="rounded-2xl border border-slate-700 px-4 py-3 font-semibold hover:bg-slate-800 flex items-center justify-center gap-2 cursor-pointer">
+              <Upload size={18} /> Import JSON backup
+              <input type="file" accept=".json,application/json" onChange={importFullBackup} className="hidden" />
+            </label>
+          </div>
+
+          <div className="mt-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between rounded-2xl bg-slate-950/80 border border-slate-800 p-4">
+            <div className="text-sm text-slate-400">
+              Export before clearing browser data. This only affects app data, never your MetaMask wallet.
+            </div>
+
+            <button
+              onClick={resetLocalAppData}
+              className="rounded-xl border border-red-500/40 px-4 py-2 text-sm text-red-200 hover:bg-red-500/10 flex items-center justify-center gap-2"
+            >
+              <RotateCcw size={16} /> Reset local app data
+            </button>
+          </div>
+        </div>
+
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
             <h2 className="text-2xl font-bold">Add DCA buy</h2>
@@ -1009,7 +1232,7 @@ export default function LcaiCompanionPhase1() {
         </div>
 
         <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-6 shadow-xl">
-          <h2 className="text-2xl font-bold">Phase 5 checklist</h2>
+          <h2 className="text-2xl font-bold">Phase 6 checklist</h2>
 
           <div className="mt-4 grid gap-3 md:grid-cols-2">
             <Check text="Connect MetaMask and read real LCAI balance" />
@@ -1038,6 +1261,12 @@ export default function LcaiCompanionPhase1() {
             <Check text="Show GREEN, AMBER, or RED verdict for disciplined DCA decisions" />
             <Check text="Separate positive signals from risk signals" />
             <Check text="Default to caution when data is missing" />
+            <Check text="Export DCA journal as CSV" />
+            <Check text="Export full app backup as JSON" />
+            <Check text="Import DCA journal from CSV" />
+            <Check text="Import full backup including settings and whale watchlist" />
+            <Check text="Persist custom whale watchlist in local storage" />
+            <Check text="Reset local app data safely without touching MetaMask" />
           </div>
         </div>
       </div>
